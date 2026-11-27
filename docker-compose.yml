@@ -1,10 +1,13 @@
 # SupportStream : orchestration locale.
-# Les services sont ajoutés par paliers (MongoDB, puis Kafka, Qdrant, etc.).
+# Les services sont ajoutés par paliers (MongoDB, Kafka, puis Qdrant, Spark, etc.).
 # Le champ "version:" est volontairement absent : il est obsolète avec Compose v2.
 
 name: supportstream
 
 services:
+  # ---------------------------------------------------------------
+  # MongoDB (étape 2)
+  # ---------------------------------------------------------------
   mongodb:
     image: mongo:8.0
     container_name: supportstream-mongodb
@@ -37,8 +40,69 @@ services:
     networks:
       - supportstream-net
 
+  # ---------------------------------------------------------------
+  # Kafka, mode KRaft, un seul nœud (étape 3)
+  # Le même processus joue les rôles "broker" et "controller".
+  # ---------------------------------------------------------------
+  kafka:
+    image: apache/kafka:4.3.1
+    container_name: supportstream-kafka
+    restart: unless-stopped
+    environment:
+      # --- Identité et rôles KRaft ---
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-4L6g3nShT-eMCtK--X86sw}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+
+      # --- Listeners : ports d'écoute DANS le conteneur ---
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:${KAFKA_EXTERNAL_PORT:-9092},CONTROLLER://:9093
+      # --- Adresses annoncées aux clients (celles qu'ils devront réellement utiliser) ---
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:${KAFKA_EXTERNAL_PORT:-9092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+
+      # --- Un seul broker : tous les facteurs de réplication à 1 ---
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # --- Comportement ---
+      # Pas de création automatique : un topic mal orthographié provoque une erreur visible
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: 3
+      # Rétention de 72 h pour ne pas remplir le disque
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+
+      # --- Mémoire de la JVM ---
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    mem_limit: 1280m
+    ports:
+      # Pour les outils lancés depuis Windows (debug). Les conteneurs utilisent kafka:19092.
+      - "127.0.0.1:${KAFKA_EXTERNAL_PORT:-9092}:${KAFKA_EXTERNAL_PORT:-9092}"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      # La variable KAFKA_HEAP_OPTS est surchargée : sans cela, la JVM du healthcheck
+      # prendrait aussi 512 Mo et pourrait dépasser la limite mémoire du conteneur.
+      test:
+        [
+          "CMD-SHELL",
+          "KAFKA_HEAP_OPTS='-Xms64m -Xmx128m' /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1",
+        ]
+      interval: 15s
+      timeout: 15s
+      retries: 10
+      start_period: 40s
+    networks:
+      - supportstream-net
+
 volumes:
   mongo_data:
+  kafka_data:
 
 networks:
   supportstream-net:
