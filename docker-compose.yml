@@ -1,0 +1,45 @@
+# SupportStream : orchestration locale.
+# Les services sont ajoutés par paliers (MongoDB, puis Kafka, Qdrant, etc.).
+# Le champ "version:" est volontairement absent : il est obsolète avec Compose v2.
+
+name: supportstream
+
+services:
+  mongodb:
+    image: mongo:8.0
+    container_name: supportstream-mongodb
+    restart: unless-stopped
+    environment:
+      # Compte administrateur (réservé à l'administration, pas utilisé par l'application)
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?MONGO_ROOT_USER manquant dans .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD manquant dans .env}
+      MONGO_INITDB_DATABASE: ${MONGO_DB_NAME:?MONGO_DB_NAME manquant dans .env}
+      # Variables lues par le script d'initialisation (01-init.js) et verify.js
+      MONGO_DB_NAME: ${MONGO_DB_NAME}
+      MONGO_APP_USER: ${MONGO_APP_USER:?MONGO_APP_USER manquant dans .env}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?MONGO_APP_PASSWORD manquant dans .env}
+    # Limite le cache WiredTiger pour ne pas saturer la RAM du poste
+    command: ["--wiredTigerCacheSizeGB", "0.5"]
+    mem_limit: 1g
+    ports:
+      # Publié uniquement sur la machine locale (127.0.0.1), jamais sur le réseau
+      - "127.0.0.1:${MONGO_HOST_PORT:-27017}:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./infrastructure/mongo/init:/docker-entrypoint-initdb.d:ro
+      - ./infrastructure/mongo/scripts:/scripts:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - supportstream-net
+
+volumes:
+  mongo_data:
+
+networks:
+  supportstream-net:
+    driver: bridge
