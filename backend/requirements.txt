@@ -4,5 +4,5 @@ pymongo==4.15.3
 pydantic==2.11.7
 httpx==0.28.1
 requests>=2.32,<3
-qdrant-client==1.16.2
+qdrant-client==1.20.0
 sentence-transformers==5.2.0
