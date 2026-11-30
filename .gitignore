@@ -30,6 +30,7 @@ spark-warehouse/
 metastore_db/
 derby.log
 checkpoints/
+spark/wheels/
 
 # ---------- Données locales Docker ----------
 data/
@@ -43,3 +44,4 @@ volumes/
 .DS_Store
 Thumbs.db
 desktop.ini
+spark/wheels/
