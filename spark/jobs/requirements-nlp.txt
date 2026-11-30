@@ -1,0 +1,7 @@
+# Dépendances du classifieur de sentiment (nlp.py)
+pandas>=2.0,<3
+pyarrow>=14
+transformers>=4.40
+torch>=2.2
+sentencepiece>=0.2
+protobuf>=4
