@@ -94,9 +94,7 @@ ADD --chmod=644 ${MAVEN}/org/apache/kafka/kafka-clients/3.4.1/kafka-clients-3.4.
 ADD --chmod=644 ${MAVEN}/org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar ${SPARK_JARS}
 
 # Récupération du modèle NLP
-COPY --from=builder /opt/hf-cache /opt/hf-cache
-
-RUN chmod -R a+rX /opt/hf-cache
+COPY --from=builder --chmod=a+rX /opt/hf-cache /opt/hf-cache
 
 # Configuration de l'environnement
 ENV PATH="/opt/venv/bin:${JAVA_HOME}/bin:${PATH}" \
