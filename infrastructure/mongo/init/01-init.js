@@ -2,12 +2,12 @@
 // Exécuté UNE SEULE FOIS, au premier démarrage, quand le volume /data/db est vide.
 // Pour le rejouer : docker compose down -v (supprime aussi les données).
 
-const dbName = process.env.MONGO_DB_NAME;
+const dbName = process.env.MONGO_DATABASE;
 const appUser = process.env.MONGO_APP_USER;
 const appPassword = process.env.MONGO_APP_PASSWORD;
 
 if (!dbName || !appUser || !appPassword) {
-  throw new Error("Variables MONGO_DB_NAME, MONGO_APP_USER ou MONGO_APP_PASSWORD manquantes");
+  throw new Error("Variables MONGO_DATABASE, MONGO_APP_USER ou MONGO_APP_PASSWORD manquantes");
 }
 
 const appDb = db.getSiblingDB(dbName);

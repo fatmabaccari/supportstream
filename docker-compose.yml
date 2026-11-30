@@ -1,109 +1,344 @@
-# SupportStream : orchestration locale.
-# Les services sont ajoutés par paliers (MongoDB, Kafka, puis Qdrant, Spark, etc.).
-# Le champ "version:" est volontairement absent : il est obsolète avec Compose v2.
-
+# ==============================================================================
+# SupportStream - Infrastructure locale (MongoDB + Kafka KRaft + Qdrant)
+# Usage :
+#   docker compose up -d                      # stack de base
+#   docker compose --profile tools up -d      # + Kafka UI
+#   docker compose config                     # valider la configuration
+# ==============================================================================
 name: supportstream
 
+# ---------- Blocs réutilisables ----------
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  restart: unless-stopped
+  logging: *default-logging
+  security_opt:
+    - no-new-privileges:true
+  init: true
+
 services:
-  # ---------------------------------------------------------------
-  # MongoDB (étape 2)
-  # ---------------------------------------------------------------
+
+  # ============================================================================
+  # MONGODB
+  # ============================================================================
   mongodb:
+    <<: *hardening
     image: mongo:8.0
     container_name: supportstream-mongodb
-    restart: unless-stopped
+    hostname: mongodb
+    command: ["--bind_ip_all", "--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1}"]
     environment:
-      # Compte administrateur (réservé à l'administration, pas utilisé par l'application)
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?MONGO_ROOT_USER manquant dans .env}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD manquant dans .env}
-      MONGO_INITDB_DATABASE: ${MONGO_DB_NAME:?MONGO_DB_NAME manquant dans .env}
-      # Variables lues par le script d'initialisation (01-init.js) et verify.js
-      MONGO_DB_NAME: ${MONGO_DB_NAME}
+      MONGO_INITDB_DATABASE: ${MONGO_DATABASE:?MONGO_DATABASE manquant dans .env}
+      # Lues par le script d'initialisation 01-init.js
+      MONGO_DATABASE: ${MONGO_DATABASE}
       MONGO_APP_USER: ${MONGO_APP_USER:?MONGO_APP_USER manquant dans .env}
       MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?MONGO_APP_PASSWORD manquant dans .env}
-    # Limite le cache WiredTiger pour ne pas saturer la RAM du poste
-    command: ["--wiredTigerCacheSizeGB", "0.5"]
-    mem_limit: 1g
     ports:
-      # Publié uniquement sur la machine locale (127.0.0.1), jamais sur le réseau
-      - "127.0.0.1:${MONGO_HOST_PORT:-27017}:27017"
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
     volumes:
-      - mongo_data:/data/db
+      - mongodb_data:/data/db
       - ./infrastructure/mongo/init:/docker-entrypoint-initdb.d:ro
       - ./infrastructure/mongo/scripts:/scripts:ro
+    networks:
+      - backend
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet
+          --username "$$MONGO_INITDB_ROOT_USERNAME"
+          --password "$$MONGO_INITDB_ROOT_PASSWORD"
+          --authenticationDatabase admin
+          --eval "db.adminCommand('ping').ok" | grep -q 1
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 20s
-    networks:
-      - supportstream-net
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1536M
 
-  # ---------------------------------------------------------------
-  # Kafka, mode KRaft, un seul nœud (étape 3)
-  # Le même processus joue les rôles "broker" et "controller".
-  # ---------------------------------------------------------------
+  # ============================================================================
+  # KAFKA (mode KRaft, single node)
+  # ============================================================================
   kafka:
+    <<: *hardening
     image: apache/kafka:4.3.1
     container_name: supportstream-kafka
-    restart: unless-stopped
+    hostname: kafka
     environment:
-      # --- Identité et rôles KRaft ---
-      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-4L6g3nShT-eMCtK--X86sw}
-      KAFKA_NODE_ID: 1
+      KAFKA_NODE_ID: ${KAFKA_NODE_ID:-1}
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:?KAFKA_CLUSTER_ID manquant dans .env}
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-
-      # --- Listeners : ports d'écoute DANS le conteneur ---
-      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:${KAFKA_EXTERNAL_PORT:-9092},CONTROLLER://:9093
-      # --- Adresses annoncées aux clients (celles qu'ils devront réellement utiliser) ---
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:${KAFKA_EXTERNAL_PORT:-9092}
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-
-      # --- Un seul broker : tous les facteurs de réplication à 1 ---
+      KAFKA_CONTROLLER_QUORUM_VOTERS: ${KAFKA_NODE_ID:-1}@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-
-      # --- Comportement ---
-      # Pas de création automatique : un topic mal orthographié provoque une erreur visible
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      KAFKA_NUM_PARTITIONS: 3
-      # Rétention de 72 h pour ne pas remplir le disque
-      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_NUM_PARTITIONS: ${KAFKA_DEFAULT_PARTITIONS:-3}
+      KAFKA_LOG_RETENTION_HOURS: ${KAFKA_RETENTION_HOURS:-168}
+      KAFKA_HEAP_OPTS: ${KAFKA_HEAP_OPTS:--Xms512m -Xmx512m}
       KAFKA_LOG_DIRS: /var/lib/kafka/data
-
-      # --- Mémoire de la JVM ---
-      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
-    mem_limit: 1280m
     ports:
-      # Pour les outils lancés depuis Windows (debug). Les conteneurs utilisent kafka:19092.
-      - "127.0.0.1:${KAFKA_EXTERNAL_PORT:-9092}:${KAFKA_EXTERNAL_PORT:-9092}"
+      - "127.0.0.1:${KAFKA_EXTERNAL_PORT:-9092}:9092"
     volumes:
       - kafka_data:/var/lib/kafka/data
+    networks:
+      - backend
     healthcheck:
-      # La variable KAFKA_HEAP_OPTS est surchargée : sans cela, la JVM du healthcheck
-      # prendrait aussi 512 Mo et pourrait dépasser la limite mémoire du conteneur.
-      test:
-        [
-          "CMD-SHELL",
-          "KAFKA_HEAP_OPTS='-Xms64m -Xmx128m' /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1",
-        ]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --list"]
       interval: 15s
-      timeout: 15s
+      timeout: 10s
       retries: 10
       start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  # Création idempotente des topics (l'auto-création est désactivée).
+  kafka-init:
+    image: apache/kafka:4.3.1
+    container_name: supportstream-kafka-init
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
+      KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW:-tickets.raw}
+      KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ:-tickets.dlq}
+      KAFKA_DEFAULT_PARTITIONS: ${KAFKA_DEFAULT_PARTITIONS:-3}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -euo pipefail
+        for topic in "$$KAFKA_TOPIC_RAW" "$$KAFKA_TOPIC_DLQ"; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$KAFKA_BOOTSTRAP_SERVERS" \
+            --create --if-not-exists --topic "$$topic" \
+            --partitions "$$KAFKA_DEFAULT_PARTITIONS" --replication-factor 1
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$KAFKA_BOOTSTRAP_SERVERS" --list
     networks:
-      - supportstream-net
+      - backend
+    logging: *default-logging
 
-volumes:
-  mongo_data:
-  kafka_data:
+  # Interface web Kafka (optionnelle) : docker compose --profile tools up -d
+  kafka-ui:
+    <<: *hardening
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: supportstream-kafka-ui
+    profiles: ["tools"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: supportstream
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
+      DYNAMIC_CONFIG_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${KAFKA_UI_PORT:-8080}:8080"
+    networks:
+      - backend
 
+  # ============================================================================
+  # QDRANT (base vectorielle)
+  # ============================================================================
+  qdrant:
+    <<: *hardening
+    image: qdrant/qdrant:v1.15.4
+    container_name: supportstream-qdrant
+    hostname: qdrant
+    environment:
+      QDRANT__LOG_LEVEL: ${QDRANT_LOG_LEVEL:-INFO}
+      # Décommenter pour activer l'authentification par clé API :
+      # QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?QDRANT_API_KEY manquant}
+    ports:
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  # ============================================================================
+  # SIMULATEUR DE TICKETS (optionnel)
+  # docker compose --profile tools up -d --build simulator
+  # ============================================================================
+  simulator:
+    build:
+      context: ./simulator
+      dockerfile: Dockerfile
+    image: supportstream-simulator:latest
+    container_name: supportstream-simulator
+    profiles: ["tools"]
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
+      KAFKA_TOPIC: ${KAFKA_TOPIC_RAW:-tickets.raw}
+    networks:
+      - backend
+    logging: *default-logging
+  # ============================================================================
+  # SPARK STRUCTURED STREAMING : Kafka -> transformation -> MongoDB
+  # docker compose --profile processing up -d --build spark
+  # ============================================================================
+  spark:
+    <<: *hardening
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    image: supportstream-spark:latest
+    container_name: supportstream-spark
+    profiles: ["processing"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      mongodb:
+        condition: service_healthy
+    environment:
+      ALERT_BASELINE: ${ALERT_BASELINE:-}
+      ALERT_SPIKE_FACTOR: ${ALERT_SPIKE_FACTOR:-3}
+      ALERT_MIN_COUNT: ${ALERT_MIN_COUNT:-50}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:19092}
+      KAFKA_TOPIC: ${KAFKA_TOPIC_RAW:-tickets.raw}
+      KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ:-tickets.dlq}
+      # Compte applicatif (droits limités à la base), jamais le compte root.
+      MONGO_URI: mongodb://${MONGO_APP_USER:?MONGO_APP_USER manquant dans .env}:${MONGO_APP_PASSWORD:?MONGO_APP_PASSWORD manquant dans .env}@mongodb:27017/${MONGO_DATABASE}?authSource=${MONGO_DATABASE}
+      MONGO_DATABASE: ${MONGO_DATABASE}
+    volumes:
+      - spark_checkpoints:/app/checkpoints
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+
+  # ============================================================================
+  # API (FastAPI) : tickets et statistiques depuis MongoDB
+  # ============================================================================
+  api:
+    <<: *hardening
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: supportstream-api:latest
+    container_name: supportstream-api
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    environment:
+      RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.38}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30}
+      QDRANT_URL: http://qdrant:6333
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+      HF_HOME: /models
+      MONGO_URI: mongodb://${MONGO_APP_USER:?MONGO_APP_USER manquant dans .env}:${MONGO_APP_PASSWORD:?MONGO_APP_PASSWORD manquant dans .env}@mongodb:27017/${MONGO_DATABASE}?authSource=${MONGO_DATABASE}
+      MONGO_DATABASE: ${MONGO_DATABASE}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - hf_cache:/models
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+   
+
+  # ============================================================================
+  # FRONTEND (React, servi par nginx)
+  # ============================================================================
+  frontend:
+    <<: *hardening
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: supportstream-frontend:latest
+    container_name: supportstream-frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:8080"
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+# ==============================================================================
+# RÉSEAU
+# ==============================================================================
 networks:
-  supportstream-net:
+  backend:
+    name: supportstream-network
     driver: bridge
+
+# ==============================================================================
+# VOLUMES PERSISTANTS
+# ==============================================================================
+volumes:
+  mongodb_data:
+    name: supportstream_mongodb_data
+  kafka_data:
+    name: supportstream_kafka_data
+  qdrant_data:
+    name: supportstream_qdrant_data
+  spark_checkpoints:
+    name: supportstream_spark_checkpoints
+  hf_cache:
+    name: supportstream_hf_cache
