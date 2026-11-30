@@ -1,6 +1,7 @@
+from fastapi import APIRouter, Query
+
 from app.models import MetricsResponse, Stats
 from app.services.ticket_service import get_metric_windows, get_stats
-from fastapi import APIRouter, Query
 
 router = APIRouter(prefix="/api/v1", tags=["Metrics"])
 

@@ -1,7 +1,8 @@
+from fastapi import APIRouter, HTTPException
+
 from app.rag.generator import LLMUnavailableError
 from app.rag.schemas import AnswerResponse, AskRequest
 from app.rag.service import answer_question
-from fastapi import APIRouter, HTTPException
 
 router = APIRouter(prefix='/api/v1/rag', tags=['RAG'])
 

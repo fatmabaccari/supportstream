@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import { Component } from "react";
 import { Area, AreaChart, ResponsiveContainer } from "recharts";
 import { AlertCircle, Inbox } from "lucide-react";

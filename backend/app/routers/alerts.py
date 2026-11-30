@@ -1,6 +1,7 @@
+from fastapi import APIRouter, HTTPException, Query
+
 from app.models import AlertsResponse
 from app.services.ticket_service import get_alerts, resolve_alert
-from fastapi import APIRouter, HTTPException, Query
 
 router = APIRouter(prefix="/api/v1/alerts", tags=["Alerts"])
 

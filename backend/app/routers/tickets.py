@@ -1,6 +1,7 @@
+from fastapi import APIRouter, Query
+
 from app.models import Priority, Sentiment, TicketPage
 from app.services.ticket_service import get_tickets
-from fastapi import APIRouter, Query
 
 router = APIRouter(prefix="/api/v1/tickets", tags=["Tickets"])
 

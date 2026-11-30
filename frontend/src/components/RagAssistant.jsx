@@ -69,8 +69,13 @@ export default function RagAssistant({ initialQuestion, onConsumed }) {
     }
   }
 
-  useEffect(() => {
-    if (initialQuestion) { send(initialQuestion.text); onConsumed?.(); }
+   useEffect(() => {
+    if (!initialQuestion) return undefined;
+    const id = setTimeout(() => {
+      send(initialQuestion.text);
+      onConsumed?.();
+    }, 0);
+    return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQuestion]);
 

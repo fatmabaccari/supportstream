@@ -4,7 +4,10 @@ export function usePolling(fetcher, deps = [], intervalMs = 10000) {
   const [state, setState] = useState({ data: null, error: null, loading: true, updatedAt: null });
   const fetchRef = useRef(fetcher);
   const token = useRef(0);
-  fetchRef.current = fetcher;
+
+  useEffect(() => {
+    fetchRef.current = fetcher;
+  });
 
   const load = useCallback(async () => {
     const mine = ++token.current;
@@ -17,10 +20,17 @@ export function usePolling(fetcher, deps = [], intervalMs = 10000) {
   }, []);
 
   useEffect(() => {
-    setState((s) => ({ ...s, loading: true }));
-    load();
+    const counter = token;
+    const first = setTimeout(() => {
+      setState((s) => ({ ...s, loading: true }));
+      load();
+    }, 0);
     const id = setInterval(() => { if (!document.hidden) load(); }, intervalMs);
-    return () => { token.current++; clearInterval(id); };
+    return () => {
+      counter.current++;
+      clearTimeout(first);
+      clearInterval(id);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
