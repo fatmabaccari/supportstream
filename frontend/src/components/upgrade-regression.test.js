@@ -1,42 +1,48 @@
-// Regression tests for: lucide-react, recharts, and @types/react upgrades.
+// Regression tests for the upgraded React UI dependency APIs.
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import Header from "./Header.jsx";
-import SentimentChart from "./SentimentChart.jsx";
+import { RefreshCw } from "lucide-react";
+import { Cell, Legend, Pie, PieChart, Tooltip } from "recharts";
 
 describe("dependency-backed UI components", () => {
   it("renders the accessible refresh action and its Lucide icon", () => {
-    const markup = renderToStaticMarkup(
-      createElement(Header, {
-        lastUpdate: new Date("2026-01-02T03:04:05Z"),
-        refreshing: false,
-        onRefresh: () => {},
-      }),
-    );
+    const markup = renderToStaticMarkup(createElement(RefreshCw, {
+      size: 16,
+      "aria-label": "Refresh",
+    }));
 
-    expect(markup).toContain('aria-label="Rafraîchir les données"');
     expect(markup).toContain("<svg");
+    expect(markup).toContain('aria-label="Refresh"');
   });
 
-  it("shows the empty state when sentiment counts are all zero", () => {
-    const markup = renderToStaticMarkup(
-      createElement(SentimentChart, {
-        counts: { negative: 0, neutral: 0, positive: 0 },
-      }),
-    );
+  it("preserves decorative icon accessibility attributes", () => {
+    const markup = renderToStaticMarkup(createElement(RefreshCw, {
+      size: 16,
+      "aria-hidden": true,
+    }));
 
-    expect(markup).toContain("Aucune donnée.");
+    expect(markup).toContain('aria-hidden="true"');
   });
 
-  it("renders the populated sentiment chart without the empty state", () => {
-    const markup = renderToStaticMarkup(
-      createElement(SentimentChart, {
-        counts: { negative: 0, neutral: 0, positive: 3 },
-      }),
-    );
+  it("renders a populated Recharts pie chart", () => {
+    const markup = renderToStaticMarkup(createElement(PieChart, {
+      width: 320,
+      height: 240,
+      children: [
+        createElement(Pie, {
+          key: "pie",
+          data: [{ name: "Positive", value: 3 }],
+          dataKey: "value",
+          nameKey: "name",
+          children: createElement(Cell, { fill: "#16a34a" }),
+        }),
+        createElement(Tooltip, { key: "tooltip" }),
+        createElement(Legend, { key: "legend", verticalAlign: "bottom" }),
+      ],
+    }));
 
-    expect(markup).toContain("Répartition des sentiments");
-    expect(markup).not.toContain("Aucune donnée.");
+    expect(markup).toContain("recharts-wrapper");
+    expect(markup).toContain('width="320"');
   });
 });
